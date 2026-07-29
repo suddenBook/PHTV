@@ -204,6 +204,7 @@ fun BrowseScreen(initialViewkey: String? = null) {
             selectedFocus = selectedRailFocus,
             onSelectDest = { destIndex = it.ordinal; railTouchOpen = false; focusTrigger++ },
             onTouchExpand = { railTouchOpen = true },
+            onTouchToggle = { railTouchOpen = !railOpen },
             modifier = Modifier
                 .fillMaxHeight()
                 .width(railWidth)
@@ -246,8 +247,10 @@ private fun NavRail(
     selectedFocus: FocusRequester,
     onSelectDest: (RailDest) -> Unit,
     onTouchExpand: () -> Unit,
+    onTouchToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val logoInteraction = remember { MutableInteractionSource() }
     Column(
         modifier
             .background(Color(0xFF1A1A1A))
@@ -258,12 +261,17 @@ private fun NavRail(
             .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // The wordmark doubles as the rail's open/close button on touch. touchClick is pointer
+        // only, so unlike a Surface it adds no focus target and leaves D-pad order on TV untouched.
         Text(
             text = if (expanded) "PH TV" else "PH",
             style = MaterialTheme.typography.titleMedium,
             color = Accent,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .touchClick(logoInteraction, onClick = onTouchToggle)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
         )
         Spacer(Modifier.height(8.dp))
         // Orientation switch — cycles Straight → Gay → Lesbian → Trans (stays on the rail).
