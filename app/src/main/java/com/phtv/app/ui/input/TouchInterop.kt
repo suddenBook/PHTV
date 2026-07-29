@@ -1,5 +1,6 @@
 package com.phtv.app.ui.input
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -10,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -112,6 +114,91 @@ fun Modifier.swallowPointerInput(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) {
             awaitPointerEvent()
+        }
+    }
+}
+
+/** How far a horizontal drag must travel before it counts as an open/close swipe. */
+private val SWIPE_TOGGLE_THRESHOLD = 40.dp
+
+/**
+ * Opens on an outward (rightward) drag and closes on an inward (leftward) one — the touch
+ * equivalent of pressing LEFT into the rail and Back out of it.
+ *
+ * Pointer-only, so the D-pad path is untouched. Placed on the rail (and its scrim), it sits above
+ * the items' own [touchClick]s: a plain tap never reaches the drag detector, and once a drag passes
+ * the touch slop the consumed movement cancels the pending tap, so a swipe can't also select.
+ */
+@Composable
+fun Modifier.swipeToToggle(onOpen: () -> Unit, onClose: () -> Unit): Modifier {
+    val open by rememberUpdatedState(onOpen)
+    val close by rememberUpdatedState(onClose)
+    return pointerInput(Unit) {
+        val threshold = SWIPE_TOGGLE_THRESHOLD.toPx()
+        var travelled = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { travelled = 0f },
+            onDragEnd = {
+                when {
+                    travelled >= threshold -> open()
+                    travelled <= -threshold -> close()
+                }
+                travelled = 0f
+            },
+            onDragCancel = { travelled = 0f },
+        ) { change, amount ->
+            travelled += amount
+            change.consume()
+        }
+    }
+}
+
+/** A full-width horizontal drag scrubs this much of the video. */
+private const val SWIPE_SEEK_FULL_WIDTH_MS = 120_000f
+
+/**
+ * Horizontal swipe over the video to scrub, reporting the running offset from where the gesture
+ * started so the caller can preview a target and commit a single seek on release.
+ *
+ * [enabled] is latched when the gesture begins: once Media3's controller is showing it owns its own
+ * seek bar, and a mid-gesture change of heart would be worse than either behaviour on its own.
+ * A tap is left completely alone — the down is never consumed and nothing fires until the drag
+ * clears the touch slop — so tap-to-toggle-controls still reaches PlayerView.
+ */
+@Composable
+fun Modifier.swipeToSeek(
+    enabled: () -> Boolean,
+    onSeekStart: () -> Unit,
+    onSeekDelta: (Long) -> Unit,
+    onSeekEnd: () -> Unit,
+): Modifier {
+    val isEnabled by rememberUpdatedState(enabled)
+    val start by rememberUpdatedState(onSeekStart)
+    val delta by rememberUpdatedState(onSeekDelta)
+    val end by rememberUpdatedState(onSeekEnd)
+    return pointerInput(Unit) {
+        var scrubbing = false
+        var travelled = 0f
+        detectHorizontalDragGestures(
+            onDragStart = {
+                scrubbing = isEnabled()
+                travelled = 0f
+                if (scrubbing) start()
+            },
+            onDragEnd = {
+                if (scrubbing) end()
+                scrubbing = false
+            },
+            onDragCancel = {
+                if (scrubbing) end()
+                scrubbing = false
+            },
+        ) { change, amount ->
+            if (scrubbing) {
+                travelled += amount
+                delta((travelled / size.width * SWIPE_SEEK_FULL_WIDTH_MS).toLong())
+                change.consume()
+            }
         }
     }
 }

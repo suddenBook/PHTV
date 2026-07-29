@@ -23,6 +23,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,11 +62,21 @@ import com.phtv.app.core.model.StreamSource
 import com.phtv.app.core.network.PhHttp
 import com.phtv.app.data.PornhubRepository
 import com.phtv.app.ui.input.swallowPointerInput
+import com.phtv.app.ui.input.swipeToSeek
 import kotlinx.coroutines.delay
 
 private const val TAG = "PHTV-PLAYER"
 private const val SEEK_MS = 10_000L
 private val Accent = Color(0xFFFF9000)
+
+/** mm:ss, or h:mm:ss once the video runs past an hour. */
+private fun formatTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
 
 /**
  * Fullscreen Media3 player. D-pad is handled in Compose (PlayerView is made non-focusable so it can't
@@ -88,6 +99,10 @@ fun PlayerScreen(viewkey: String, onBack: () -> Unit) {
     var controllerVisible by remember { mutableStateOf(false) }
     var initialControlsShown by remember { mutableStateOf(false) }
     val keyFocus = remember { FocusRequester() }
+    // Non-null only while a swipe-scrub is in flight; drives the preview and the seek on release.
+    var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
+    var scrubDeltaMs by remember { mutableLongStateOf(0L) }
+    var scrubAnchorMs by remember { mutableLongStateOf(0L) }
     val latestOnBack by rememberUpdatedState(onBack)
 
     val player = remember {
@@ -205,6 +220,22 @@ fun PlayerScreen(viewkey: String, onBack: () -> Unit) {
             // where the AndroidView below isn't composed at all. Deliberately non-consuming:
             // consuming would make Compose's view-interop filter cancel PlayerView's own touches.
             .swallowPointerInput()
+            // Drag left/right to scrub. Disabled while the controller is up so its seek bar keeps
+            // ownership; taps are untouched, so tap-to-show-controls still reaches PlayerView.
+            .swipeToSeek(
+                enabled = { !controllerVisible && error == null && !loading },
+                onSeekStart = { scrubAnchorMs = player.currentPosition },
+                onSeekDelta = { delta ->
+                    val duration = player.duration
+                    val upperBound = if (duration > 0) duration else Long.MAX_VALUE
+                    scrubDeltaMs = delta
+                    scrubTargetMs = (scrubAnchorMs + delta).coerceIn(0L, upperBound)
+                },
+                onSeekEnd = {
+                    scrubTargetMs?.let { player.seekTo(it) }
+                    scrubTargetMs = null
+                },
+            )
             .focusRequester(keyFocus)
             .onKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -248,6 +279,32 @@ fun PlayerScreen(viewkey: String, onBack: () -> Unit) {
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Scrub preview: where the swipe will land, and by how much. Replaces the seek bar while the
+        // controller is hidden, so a blind drag isn't the only feedback.
+        scrubTargetMs?.let { target ->
+            Column(
+                Modifier
+                    .align(Alignment.Center)
+                    .zIndex(3f)
+                    .background(Color.Black.copy(alpha = 0.7f))
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    formatTime(target) + if (player.duration > 0) "  /  ${formatTime(player.duration)}" else "",
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Spacer(Modifier.height(4.dp))
+                val seconds = scrubDeltaMs / 1000
+                Text(
+                    (if (seconds >= 0) "+" else "−") + "${kotlin.math.abs(seconds)}s",
+                    color = Accent,
+                    style = MaterialTheme.typography.titleMedium,
                 )
             }
         }

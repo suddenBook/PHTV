@@ -74,6 +74,7 @@ import com.phtv.app.core.model.SortOrder
 import com.phtv.app.data.PornhubRepository
 import com.phtv.app.ui.components.VideoFeed
 import com.phtv.app.ui.input.swallowPointerInput
+import com.phtv.app.ui.input.swipeToToggle
 import com.phtv.app.ui.input.touchClick
 import com.phtv.app.ui.player.PlayerScreen
 import kotlinx.coroutines.delay
@@ -191,6 +192,7 @@ fun BrowseScreen(initialViewkey: String? = null) {
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.6f))
+                    .swipeToToggle(onOpen = {}, onClose = { railTouchOpen = false })
                     .touchClick(dimmerInteraction) { railTouchOpen = false },
             )
         }
@@ -205,14 +207,19 @@ fun BrowseScreen(initialViewkey: String? = null) {
             modifier = Modifier
                 .fillMaxHeight()
                 .width(railWidth)
+                // Swipe out of the edge to open the rail, back in to close it.
+                .swipeToToggle(onOpen = { railTouchOpen = true }, onClose = { railTouchOpen = false })
                 .onFocusChanged {
                     railFocused = it.hasFocus
                     if (it.hasFocus && !lastKeyLeft) bounceSignal++
                 },
         )
 
-        // Clock in the top-right corner, shown on every browse screen (the player overlay covers it).
-        ClockOverlay(Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp))
+        // Clock in the top-right corner (the player overlay covers it). Hidden on Search, where it
+        // would sit on top of the Search button.
+        if (dest != RailDest.SEARCH) {
+            ClockOverlay(Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 28.dp))
+        }
 
         // Fullscreen player overlay — browse stays composed beneath it (no reload on Back).
         playing?.let { vk ->
