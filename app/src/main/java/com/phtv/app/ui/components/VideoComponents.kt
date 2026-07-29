@@ -4,6 +4,7 @@ package com.phtv.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,16 +38,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.Card
+import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.phtv.app.core.model.Video
+import com.phtv.app.ui.input.touchClick
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -56,9 +61,20 @@ private val Accent = Color(0xFFFF9000)
 @Composable
 fun VideoCard(video: Video, onClick: () -> Unit, modifier: Modifier = Modifier) {
     var focused by remember { mutableStateOf(false) }
+    // Shared with touchClick so a finger press drives the card's own pressed visual. Must stay
+    // remembered per card instance — it is touchClick's key for rebinding after slot recycling.
+    val interactionSource = remember { MutableInteractionSource() }
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
     Card(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
+        interactionSource = interactionSource,
+        // Touch has no focus state to scale, so give a press something visible of its own. Only
+        // under touch — on TV a press already reads as the focus scale relaxing, and that stays.
+        scale = if (touch) CardDefaults.scale(pressedScale = 0.97f) else CardDefaults.scale(),
+        modifier = modifier
+            .fillMaxWidth()
+            .touchClick(interactionSource, onClick = onClick)
+            .onFocusChanged { focused = it.hasFocus },
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFF2A2A2A))) {
             AsyncImage(
@@ -83,8 +99,9 @@ fun VideoCard(video: Video, onClick: () -> Unit, modifier: Modifier = Modifier) 
         Text(
             text = video.title,
             style = MaterialTheme.typography.titleMedium,
-            // Expand to the full title while focused; truncate to 2 lines otherwise.
-            maxLines = if (focused) 8 else 2,
+            // Expand to the full title while focused; truncate to 2 lines otherwise. On touch the
+            // focus never moves, so one card would sit permanently expanded — keep it at 2 there.
+            maxLines = if (focused && !touch) 8 else 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
         )
@@ -116,6 +133,9 @@ fun VideoFeed(
     var restoreIndex by remember(feedKey) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val fetch by rememberUpdatedState(fetchPage)
+    // Focus restoration exists to keep D-pad navigation on the right card. Under touch it only
+    // pins one card in the focused visual and force-scrolls the grid, so skip it there.
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
 
     fun loadNext() {
         if (loading || endReached) return
@@ -143,13 +163,15 @@ fun VideoFeed(
     // Hand focus to the first card once results arrive (only if the feed already holds focus).
     // Grab focus to the grid as soon as results arrive so launch / section changes land on a card
     // instead of the rail.
-    LaunchedEffect(items.isEmpty()) {
-        if (items.isNotEmpty()) repeat(3) { runCatching { restorer.requestFocus() }; delay(70) }
+    LaunchedEffect(items.isEmpty(), touch) {
+        if (!touch && items.isNotEmpty()) repeat(3) { runCatching { restorer.requestFocus() }; delay(70) }
     }
     // Re-focus the played card only when explicitly asked (player return / section change), not on
     // every focus change — so drifting back into the grid doesn't scroll it. Target is set on click.
     LaunchedEffect(restoreSignal) {
-        if (restoreSignal != 0 && items.isNotEmpty()) repeat(3) { runCatching { restorer.requestFocus() }; delay(50) }
+        if (!touch && restoreSignal != 0 && items.isNotEmpty()) {
+            repeat(3) { runCatching { restorer.requestFocus() }; delay(50) }
+        }
     }
 
     val gridState = rememberLazyGridState()
@@ -213,6 +235,8 @@ private fun StatusBox(spinner: Boolean, text: String) {
 @Composable
 private fun RetryBox(message: String, onRetry: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
     Column(
         Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -222,7 +246,13 @@ private fun RetryBox(message: String, onRetry: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(message, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(horizontal = 48.dp))
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onRetry, modifier = Modifier.focusRequester(focus)) { Text("Retry") }
+        Button(
+            onClick = onRetry,
+            interactionSource = interactionSource,
+            modifier = Modifier
+                .focusRequester(focus)
+                .touchClick(interactionSource, onClick = onRetry),
+        ) { Text("Retry") }
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(touch) { if (!touch) runCatching { focus.requestFocus() } }
 }

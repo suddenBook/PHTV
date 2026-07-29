@@ -7,22 +7,30 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,13 +51,16 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -62,6 +73,8 @@ import com.phtv.app.core.model.Orientation
 import com.phtv.app.core.model.SortOrder
 import com.phtv.app.data.PornhubRepository
 import com.phtv.app.ui.components.VideoFeed
+import com.phtv.app.ui.input.swallowPointerInput
+import com.phtv.app.ui.input.touchClick
 import com.phtv.app.ui.player.PlayerScreen
 import kotlinx.coroutines.delay
 
@@ -96,7 +109,11 @@ fun BrowseScreen(initialViewkey: String? = null) {
     val dest = RailDest.entries[destIndex]
 
     var railFocused by remember { mutableStateOf(false) }
-    val railWidth by animateDpAsState(if (railFocused) RAIL_EXPANDED else RAIL_COLLAPSED, label = "rail")
+    // Touch never moves focus, so the rail would stay collapsed (glyphs only) forever on a tablet.
+    // A tap opens it; the next tap picks a destination. On TV this stays false and nothing changes.
+    var railTouchOpen by remember { mutableStateOf(false) }
+    val railOpen = railFocused || railTouchOpen
+    val railWidth by animateDpAsState(if (railOpen) RAIL_EXPANDED else RAIL_COLLAPSED, label = "rail")
     val contentFocus = remember { FocusRequester() }
     val selectedRailFocus = remember { FocusRequester() }
     val repo = remember { PornhubRepository() }
@@ -106,21 +123,35 @@ fun BrowseScreen(initialViewkey: String? = null) {
     var showExit by remember { mutableStateOf(false) }
     var lastKeyLeft by remember { mutableStateOf(false) }
     var bounceSignal by remember { mutableIntStateOf(0) }
-    val onPlay: (String) -> Unit = { playing = it }
+    val onPlay: (String) -> Unit = { railTouchOpen = false; playing = it }
     val context = LocalContext.current
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
 
     // Move focus into content on launch, on return from the player, and after picking a destination.
-    LaunchedEffect(focusTrigger, destIndex) { runCatching { contentFocus.requestFocus() } }
+    LaunchedEffect(focusTrigger, destIndex, touch) {
+        if (!touch) runCatching { contentFocus.requestFocus() }
+    }
     // If the rail was entered by drifting (Down/Up/Right) rather than an intentional LEFT, bounce focus
     // back into the content so the grid can't "fall out" to the rail.
     LaunchedEffect(bounceSignal) { if (bounceSignal > 0) runCatching { contentFocus.requestFocus() } }
     // Lowest-priority Back at the browse root → confirm before leaving. Handlers composed later or in
     // children take precedence while enabled (rail collapse, category back, the player, the dialog).
-    BackHandler(enabled = playing == null && !railFocused && !showExit) { showExit = true }
+    BackHandler(enabled = playing == null && !railOpen && !showExit) { showExit = true }
     // While the rail is open, the first Back collapses it (returns focus to content) instead of exiting.
-    BackHandler(enabled = railFocused) { runCatching { contentFocus.requestFocus() } }
+    // Clearing the touch flag here is what makes Back work at all on a tablet.
+    BackHandler(enabled = railOpen) {
+        railTouchOpen = false
+        runCatching { contentFocus.requestFocus() }
+    }
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF0E0E0E))) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E0E0E))
+            // Keep content clear of the status bar and gesture strip. Insets are zero on a TV, so
+            // this is a no-op there.
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -152,16 +183,25 @@ fun BrowseScreen(initialViewkey: String? = null) {
                 else -> SearchSection(repo, orientation, onPlay)
             }
         }
-        if (railFocused) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)))
+        if (railOpen) {
+            // Tapping the dimmer collapses a touch-opened rail. It is a childless sibling drawn
+            // above the content, so it also shields the grid from taps while the rail is open.
+            val dimmerInteraction = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .touchClick(dimmerInteraction) { railTouchOpen = false },
+            )
         }
         NavRail(
-            expanded = railFocused,
+            expanded = railOpen,
             orientation = orientation,
             onCycleOrientation = { orientationIndex = (orientationIndex + 1) % Orientation.entries.size },
             selected = dest,
             selectedFocus = selectedRailFocus,
-            onSelectDest = { destIndex = it.ordinal; focusTrigger++ },
+            onSelectDest = { destIndex = it.ordinal; railTouchOpen = false; focusTrigger++ },
+            onTouchExpand = { railTouchOpen = true },
             modifier = Modifier
                 .fillMaxHeight()
                 .width(railWidth)
@@ -198,12 +238,16 @@ private fun NavRail(
     selected: RailDest,
     selectedFocus: FocusRequester,
     onSelectDest: (RailDest) -> Unit,
+    onTouchExpand: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier
             .background(Color(0xFF1A1A1A))
             .padding(vertical = 24.dp, horizontal = 10.dp)
+            // The rail hugs the left edge, which is also the system back-gesture strip; opt that
+            // strip out so swipes and taps here reach the rail. No-op on TV.
+            .systemGestureExclusion()
             .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -222,6 +266,8 @@ private fun NavRail(
             contentColor = Accent,
             expanded = expanded,
             onClick = onCycleOrientation,
+            // Cycling deliberately keeps the rail open, so don't collapse it on touch either.
+            onTouchClick = { if (expanded) onCycleOrientation() else onTouchExpand() },
         )
         Spacer(Modifier.height(16.dp))
         RailDest.entries.forEach { item ->
@@ -231,6 +277,7 @@ private fun NavRail(
                 contentColor = if (item == selected) Accent else Color.White,
                 expanded = expanded,
                 onClick = { onSelectDest(item) },
+                onTouchClick = { if (expanded) onSelectDest(item) else onTouchExpand() },
                 modifier = if (item == selected) Modifier.focusRequester(selectedFocus) else Modifier,
             )
         }
@@ -244,15 +291,25 @@ private fun RailItem(
     contentColor: Color,
     expanded: Boolean,
     onClick: () -> Unit,
+    // The one place where a tap must not do what OK does: on a collapsed rail the first tap only
+    // opens it, because the glyph alone doesn't say what you'd be choosing.
+    onTouchClick: () -> Unit = onClick,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
     Surface(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
+        interactionSource = interactionSource,
+        modifier = modifier
+            .fillMaxWidth()
+            .touchClick(interactionSource, onClick = onTouchClick),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,
             focusedContainerColor = Color.Transparent,
-            pressedContainerColor = Color.Transparent,
+            // A rail tap has no focus highlight to fall back on, so without this it looks dead.
+            // Kept transparent on TV so the existing look is untouched.
+            pressedContainerColor = if (touch) Color.White.copy(alpha = 0.14f) else Color.Transparent,
             disabledContainerColor = Color.Transparent,
         ),
     ) {
@@ -344,7 +401,13 @@ private fun CategoriesSection(
             modifier = Modifier.fillMaxSize(),
         ) {
             items(items = cats.orEmpty(), key = { it.id }) { category ->
-                Surface(onClick = { selectedId = category.id; requestContentFocus() }, modifier = Modifier.fillMaxWidth()) {
+                val catInteraction = remember { MutableInteractionSource() }
+                val open = { selectedId = category.id; requestContentFocus() }
+                Surface(
+                    onClick = open,
+                    interactionSource = catInteraction,
+                    modifier = Modifier.fillMaxWidth().touchClick(catInteraction, onClick = open),
+                ) {
                     Text(
                         category.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -361,7 +424,9 @@ private fun CategoriesSection(
 private fun SearchSection(repo: PornhubRepository, orientation: Orientation, onPlay: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable(orientation) { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().padding(28.dp)) {
+    val submit = { if (query.isNotBlank()) submitted = query.trim() }
+    val searchInteraction = remember { MutableInteractionSource() }
+    Column(Modifier.fillMaxSize().padding(28.dp).imePadding()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -373,10 +438,17 @@ private fun SearchSection(repo: PornhubRepository, orientation: Orientation, onP
                     singleLine = true,
                     textStyle = TextStyle(color = Color.White),
                     cursorBrush = SolidColor(Accent),
+                    // On a tablet the on-screen keyboard is the natural way to submit.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit() }),
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
                 )
             }
-            Surface(onClick = { if (query.isNotBlank()) submitted = query.trim() }) {
+            Surface(
+                onClick = submit,
+                interactionSource = searchInteraction,
+                modifier = Modifier.touchClick(searchInteraction, onClick = submit),
+            ) {
                 Text("Search", modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp))
             }
         }
@@ -410,6 +482,8 @@ private fun CenterLoading(text: String) {
 @Composable
 private fun CenterRetry(message: String, onRetry: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val retryInteraction = remember { MutableInteractionSource() }
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
     Column(
         Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -419,18 +493,34 @@ private fun CenterRetry(message: String, onRetry: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(message, color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(horizontal = 48.dp))
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onRetry, modifier = Modifier.focusRequester(focus)) { Text("Retry") }
+        Button(
+            onClick = onRetry,
+            interactionSource = retryInteraction,
+            modifier = Modifier
+                .focusRequester(focus)
+                .touchClick(retryInteraction, onClick = onRetry),
+        ) { Text("Retry") }
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(touch) { if (!touch) runCatching { focus.requestFocus() } }
 }
 
 /** Full-screen "are you sure you want to leave?" overlay. Focus starts on Cancel; Back dismisses it. */
 @Composable
 private fun ExitConfirm(appName: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val cancelFocus = remember { FocusRequester() }
+    val exitInteraction = remember { MutableInteractionSource() }
+    val cancelInteraction = remember { MutableInteractionSource() }
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
     BackHandler { onDismiss() }
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f)).focusGroup(),
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.75f))
+            // Stops taps reaching the grid that stays composed behind this dialog. Must be on the
+            // dialog's own root (an ancestor of the buttons) and must not consume — consuming here
+            // would cancel the buttons' own taps.
+            .swallowPointerInput()
+            .focusGroup(),
         contentAlignment = Alignment.Center,
     ) {
         Column(Modifier.width(440.dp).background(Color(0xFF1E1E1E)).padding(28.dp)) {
@@ -439,13 +529,25 @@ private fun ExitConfirm(appName: String, onConfirm: () -> Unit, onDismiss: () ->
             Text("Press Exit to leave, or Cancel to keep browsing.", color = Color.White.copy(alpha = 0.7f))
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Button(onClick = onConfirm) { Text("Exit") }
-                Button(onClick = onDismiss, modifier = Modifier.focusRequester(cancelFocus)) { Text("Cancel") }
+                Button(
+                    onClick = onConfirm,
+                    interactionSource = exitInteraction,
+                    modifier = Modifier.touchClick(exitInteraction, onClick = onConfirm),
+                ) { Text("Exit") }
+                Button(
+                    onClick = onDismiss,
+                    interactionSource = cancelInteraction,
+                    modifier = Modifier
+                        .focusRequester(cancelFocus)
+                        .touchClick(cancelInteraction, onClick = onDismiss),
+                ) { Text("Cancel") }
             }
         }
     }
     // Retry until the Cancel button is laid out and actually takes focus (it appears over the grid).
-    LaunchedEffect(Unit) { repeat(6) { runCatching { cancelFocus.requestFocus() }; delay(50) } }
+    LaunchedEffect(touch) {
+        if (!touch) repeat(6) { runCatching { cancelFocus.requestFocus() }; delay(50) }
+    }
 }
 
 /** Live HH:mm clock for the top corner of the browse UI (hidden behind the fullscreen player). */

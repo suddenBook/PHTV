@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +60,7 @@ import com.phtv.app.R
 import com.phtv.app.core.model.StreamSource
 import com.phtv.app.core.network.PhHttp
 import com.phtv.app.data.PornhubRepository
+import com.phtv.app.ui.input.swallowPointerInput
 import kotlinx.coroutines.delay
 
 private const val TAG = "PHTV-PLAYER"
@@ -198,6 +200,11 @@ fun PlayerScreen(viewkey: String, onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // Browse stays composed underneath this overlay and its cards are now tappable, so the
+            // player must register as a hit target. This also covers the loading and error windows,
+            // where the AndroidView below isn't composed at all. Deliberately non-consuming:
+            // consuming would make Compose's view-interop filter cancel PlayerView's own touches.
+            .swallowPointerInput()
             .focusRequester(keyFocus)
             .onKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -231,6 +238,8 @@ fun PlayerScreen(viewkey: String, onBack: () -> Unit) {
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)))
+                    // Video stays edge to edge; only the title needs to clear the status bar.
+                    .statusBarsPadding()
                     .padding(horizontal = 32.dp, vertical = 20.dp),
             ) {
                 Text(
